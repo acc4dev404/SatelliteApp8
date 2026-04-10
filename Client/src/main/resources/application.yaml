@@ -1,0 +1,27 @@
+server:
+  port: 8081
+
+spring:
+  application:
+    name: mission-scheduler
+
+app:
+  space-center-service:
+    url: "http://localhost:8080/api"
+    missions:
+      - targetType: CONSTELLATION
+        constellationName: "Орбита-1"
+        cron: "0 */1 * * * *"           # каждую минуту
+
+      - targetType: CONSTELLATION
+        constellationName: "Орбита-2"
+        cron: "0 */2 * * * *"           # каждые 2 минуты
+
+      - targetType: SINGLE_SATELLITE
+        constellationName: "Орбита-1"
+        satelliteName: "Связь-1"
+        cron: "0 */3 * * * *"           # каждые 3 минуты
+
+logging:
+  level:
+    ru.bmstu.scheduler: INFO
