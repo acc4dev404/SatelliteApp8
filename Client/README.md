@@ -1,343 +1,561 @@
-# Рефакторинг с использованием структурных паттернов Facade и Decorator
-
-## Обзор проекта
-
-В данной версии проекта проведен рефакторинг с использованием структурных паттернов GoF (Facade и Decorator) для оптимизации сервисного слоя и добавления сквозной функциональности через AOP.
-
-### Цель рефакторинга
-
-- **Facade** - создание единого унифицированного интерфейса для сложной подсистемы
-- **Decorator** - добавление функциональности логирования времени выполнения методов без изменения их кода
-- **DTO (Data Transfer Objects)** - инкапсуляция параметров запросов для упрощения API
+# ⏰ Mission Scheduler (Client)
+## Сервис-планировщик автоматических миссий
 
 ---
 
-## Ключевые изменения
+## Общая информация
 
-### 1. **Переименование сервиса и создание фасада**
-
-#### 📄 `ConstellationService.java` (бывший `SpaceOperationCenterService`)
-
-```java
-@Service
-public class ConstellationService {
-    
-    private final ConstellationRepository repository;
-    
-    public ConstellationService(ConstellationRepository repository) {
-        this.repository = repository;
-    }
-    
-    @LogExecutionTime(threshold = 50)
-    public void createAndSaveConstellation(String name) {
-        SatelliteConstellation constellation = new SatelliteConstellation(name);
-        repository.addConstellation(constellation);
-    }
-    
-    @LogExecutionTime
-    public void addSatelliteToConstellation(String constellationName, Satellite satellite) {
-        SatelliteConstellation constellation = repository.getConstellation(constellationName);
-        if (satellite == null) {
-            throw new SpaceOperationException("Спутник не может быть null");
-        }
-        constellation.addSatellite(satellite);
-    }
-    
-    // ... остальные методы (executeMission, activateAllSatellites, showStatus)
-}
-```
-
-### 2. **Паттерн Facade - единая точка входа**
-
-#### 📄 `SpaceOperationCenterFacade.java`
-
-```java
-@Service
-public class SpaceOperationCenterFacade {
-
-    private final ConstellationService constellationService;
-    private final ISatelliteService satelliteService;
-
-    public SpaceOperationCenterFacade(ConstellationService constellationService,
-                                      ISatelliteService satelliteService) {
-        this.constellationService = constellationService;
-        this.satelliteService = satelliteService;
-    }
-
-    @LogExecutionTime(threshold = 200)
-    public String createConstellationWithSatellites(CreateConstellationRequest request) {
-        String constellationName = request.getConstellationName();
-
-        // Создаем группировку
-        constellationService.createAndSaveConstellation(constellationName);
-
-        // Создаем и добавляем спутники
-        List<SatelliteParam> satelliteParams = request.getSatelliteParams();
-        for (SatelliteParam param : satelliteParams) {
-            Satellite satellite = satelliteService.createSatellite(param);
-            constellationService.addSatelliteToConstellation(constellationName, satellite);
-        }
-
-        return constellationName;
-    }
-
-    @LogExecutionTime
-    public Satellite addSatelliteToConstellation(AddSatelliteRequest request) {
-        Satellite satellite = satelliteService.createSatellite(request.getSatelliteParam());
-        constellationService.addSatelliteToConstellation(
-                request.getConstellationName(), satellite
-        );
-        return satellite;
-    }
-
-    @LogExecutionTime(threshold = 500)
-    public void executeMissions(MissionRequest request) {
-        for (String constellationName : request.getConstellationNames()) {
-            if (request.isActivateBeforeMission()) {
-                constellationService.activateAllSatellites(constellationName);
-            }
-            constellationService.executeConstellationMission(constellationName);
-            if (request.isShowStatusAfterMission()) {
-                constellationService.showConstellationStatus(constellationName);
-            }
-        }
-    }
-
-    @LogExecutionTime
-    public ConstellationStatusResponse getConstellationStatus(String constellationName) {
-        return constellationService.getConstellationStatus(constellationName);
-    }
-}
-```
-
-### 3. **Паттерн Command - DTO для запросов**
-
-#### 📄 `CreateConstellationRequest.java`
-
-```java
-@Getter
-@ToString
-@AllArgsConstructor
-public class CreateConstellationRequest {
-    private final String constellationName;
-    private final List<SatelliteParam> satelliteParams;
-}
-```
-
-#### 📄 `AddSatelliteRequest.java`
-
-```java
-@Getter
-@ToString
-@AllArgsConstructor
-public class AddSatelliteRequest {
-    private final String constellationName;
-    private final SatelliteParam satelliteParam;
-}
-```
-
-#### 📄 `MissionRequest.java`
-
-```java
-@Getter
-@ToString
-@AllArgsConstructor
-public class MissionRequest {
-    private final List<String> constellationNames;
-    private final boolean activateBeforeMission;
-    private final boolean showStatusAfterMission;
-}
-```
-
-#### 📄 `ConstellationStatusResponse.java`
-
-```java
-@Getter
-@ToString
-@AllArgsConstructor
-public class ConstellationStatusResponse {
-    private final String constellationName;
-    private final int satelliteCount;
-    private final Map<String, String> satelliteStatuses;
-    private final Map<String, Double> batteryLevels;
-}
-```
-
-### 4. **Паттерн Decorator - аннотация и аспект**
-
-#### 📄 `LogExecutionTime.java` (аннотация)
-
-```java
-@Target(ElementType.METHOD)
-@Retention(RetentionPolicy.RUNTIME)
-public @interface LogExecutionTime {
-    String unit() default "ms";
-    long threshold() default -1;
-}
-```
-
-#### 📄 `LoggingAspect.java` (аспект)
-
-```java
-@Aspect
-@Component
-public class LoggingAspect {
-
-    @Around("@annotation(ru.bmstu.annotation.LogExecutionTime)")
-    public Object logExecutionTime(ProceedingJoinPoint joinPoint) throws Throwable {
-        long startTime = System.nanoTime();
-
-        MethodSignature signature = (MethodSignature) joinPoint.getSignature();
-        Method method = signature.getMethod();
-        LogExecutionTime annotation = method.getAnnotation(LogExecutionTime.class);
-
-        String className = joinPoint.getTarget().getClass().getSimpleName();
-        String methodName = signature.getName();
-
-        try {
-            return joinPoint.proceed();
-        } finally {
-            long endTime = System.nanoTime();
-            long duration = endTime - startTime;
-
-            String unit = annotation.unit();
-            double converted = "ns".equals(unit) ? duration : duration / 1_000_000.0;
-            String unitDisplay = "ns".equals(unit) ? "нс" : "мс";
-
-            long threshold = annotation.threshold();
-            String level = (threshold > 0 && converted > threshold) ? "WARNING" : "INFO";
-
-            System.out.printf("[%s] %s.%s() выполнен за %.2f %s%n",
-                    level, className, methodName, converted, unitDisplay);
-        }
-    }
-}
-```
-
-### 5. **Обновленная демонстрация**
-
-#### 📄 `SatelliteSystemDemo.java`
-
-```java
-@Component
-@Profile("!test")
-public class SatelliteSystemDemo implements CommandLineRunner {
-
-    private final SpaceOperationCenterFacade facade;
-
-    public SatelliteSystemDemo(SpaceOperationCenterFacade facade) {
-        this.facade = facade;
-    }
-
-    @Override
-    public void run(String... args) {
-        System.out.println("\n" + "=".repeat(80));
-        System.out.println("🚀 ЗАПУСК СИСТЕМЫ УПРАВЛЕНИЯ (FACADE + DECORATOR)");
-        System.out.println("=".repeat(80));
-
-        // Демонстрация 1: Создание группировки через фасад
-        System.out.println("\n📡 ДЕМО 1: Создание группировки через фасад");
-        
-        List<SatelliteParam> orbit1Params = Arrays.asList(
-                new CommunicationSatelliteParam("Связь-1", 0.85, 500),
-                new CommunicationSatelliteParam("Связь-2", 0.75, 1000),
-                new ImagingSatelliteParam("ДЗЗ-1", 0.92, 2.5)
-        );
-
-        CreateConstellationRequest createRequest = new CreateConstellationRequest(
-                "Орбита-1", orbit1Params
-        );
-
-        String constellationName = facade.createConstellationWithSatellites(createRequest);
-        
-        // Демонстрация 2: Выполнение миссий
-        System.out.println("\n🎯 ДЕМО 2: Выполнение миссий");
-        
-        MissionRequest missionRequest = new MissionRequest(
-                Arrays.asList("Орбита-1"),
-                true,   // активировать перед миссией
-                true    // показать статус после миссии
-        );
-
-        facade.executeMissions(missionRequest);
-        
-        // Демонстрация 3: Получение статуса
-        System.out.println("\n📊 ДЕМО 3: Получение статуса");
-        System.out.println(facade.getConstellationStatus("Орбита-1"));
-    }
-}
-```
+| Параметр | Значение |
+|----------|----------|
+| **Название** | Mission Scheduler |
+| **Порт** | 8081 |
+| **Контекст** | `/api/scheduler` |
+| **Основной класс** | `ru.bmstu.scheduler.MissionSchedulerApplication` |
+| **Пул потоков** | 5 |
+| **Тип планирования** | Cron (6 полей, включая секунды) |
+| **Java версия** | 21 |
+| **Spring Boot** | 3.4.2 |
 
 ---
 
-## Результаты выполнения задания
+## Функциональные возможности
 
-### Выполненные требования
-
-| Задача                                                               | Реализация |
-|----------------------------------------------------------------------|------------|
-| Переименовать `SpaceOperationCenterService` в `ConstellationService` | `ConstellationService.java` |
-| Создать новый `SpaceOperationCenterFacade` как фасад                 | `SpaceOperationCenterFacade.java` |
-| Создать класс `AddSatelliteRequest`                                  | `AddSatelliteRequest.java` |
-| Создать класс `MissionRequest`                                       | `MissionRequest.java` |
-| Создать дополнительные полезные методы                               | `createConstellationWithSatellites`, `getConstellationStatus` |
-| Создать дополнительные DTO                                           | `CreateConstellationRequest`, `ConstellationStatusResponse` |
-| Создать аннотацию `@LogExecutionTime`                                | `LogExecutionTime.java` |
-| Создать аспект для логирования времени                               | `LoggingAspect.java` |
-
-### Примеры вывода в консоль
-
-```
-[INFO] ConstellationService.createAndSaveConstellation() выполнен за 15.23 мс
-[INFO] SatelliteService.createSatellite() выполнен за 8.45 мс
-[INFO] ConstellationService.addSatelliteToConstellation() выполнен за 5.12 мс
-[WARNING] SpaceOperationCenterFacade.createConstellationWithSatellites() выполнен за 234.56 мс
-[INFO] SpaceOperationCenterFacade.executeMissions() выполнен за 567.89 мс
-```
+- ✅ Чтение миссий из `application.yaml` при старте
+- ✅ Автоматический запуск по cron-расписанию
+- ✅ Ручной запуск миссий через REST API
+- ✅ Просмотр списка запланированных миссий
+- ✅ Статистика выполнения
+- ✅ Health check (проверка доступности основного сервиса)
+- ✅ Graceful shutdown (завершение запущенных задач)
+- ✅ Асинхронное выполнение в пуле потоков
 
 ---
 
-## Реализованные паттерны GoF (полный список)
-
-| Паттерн | Класс/Интерфейс | Назначение |
-|---------|-----------------|------------|
-| **Facade** | `SpaceOperationCenterFacade` | Унифицированный интерфейс для сложной подсистемы |
-| **Decorator** | `LoggingAspect` + `@LogExecutionTime` | Добавление логирования через AOP |
-| **Command** | DTO классы (`*Request`) | Инкапсуляция параметров запросов |
-| **Builder** | `EnergySystem` (Lombok @Builder) | Пошаговое создание с валидацией |
-| **Factory Method** | `ISatelliteFactory` и реализации | Создание спутников по типу |
-| **Strategy** | `SatelliteService` | Выбор фабрики по типу параметра |
-| **Repository** | `ConstellationRepository` | Хранение и доступ к данным |
-
----
-
-## Запуск и проверка
+## 🚀 Запуск
 
 ```bash
 # Сборка проекта
 ./gradlew clean build
 
-# Запуск приложения (с демонстрацией)
+# Запуск приложения
 ./gradlew bootRun
 
-# Запуск тестов
-./gradlew test
+# Или через JAR
+java -jar build/libs/Client-1.0-SNAPSHOT.jar
+```
 
-# Запуск тестов с подробным выводом
-./gradlew test --info
+**Важно:** перед запуском планировщика должен быть запущен основной сервис (Server) на порту 8080.
 
-# Запуск с отчетом о покрытии
-./gradlew test jacocoTestReport
+После запуска:
+- Приложение доступно на `http://localhost:8081`
+- Swagger UI: `http://localhost:8081/swagger-ui.html`
+- OpenAPI спецификация: `http://localhost:8081/v3/api-docs`
+
+---
+
+## 📁 Структура проекта
+
+```
+Client/
+├── src/main/java/ru/bmstu/scheduler/
+│   ├── MissionSchedulerApplication.java   # Точка входа
+│   │
+│   ├── client/                            # HTTP клиенты
+│   │   └── SpaceOperationClient.java      # Взаимодействие с Server
+│   │
+│   ├── config/                            # Конфигурации
+│   │   ├── RestClientConfig.java          # RestClient бин
+│   │   └── SchedulerConfig.java           # TaskScheduler с пулом потоков
+│   │
+│   ├── controller/                        # REST контроллеры
+│   │   └── SpaceOperationController.java  # API эндпоинты
+│   │
+│   ├── dto/                               # DTO для API
+│   │   ├── MissionRequest.java            # Запрос для группировки
+│   │   └── SingleSatelliteMissionRequest.java  # Запрос для спутника
+│   │
+│   ├── exception/                         # Обработка ошибок
+│   │   └── SchedulerExceptionHandler.java # Глобальный хендлер
+│   │
+│   ├── properties/                        # Конфигурационные свойства
+│   │   └── SpaceCenterProperties.java     # @ConfigurationProperties
+│   │
+│   └── service/                           # Сервисы
+│       └── MissionSchedulerService.java   # Планирование миссий
+│
+├── src/main/resources/
+│   └── application.yaml                   # Конфигурация миссий
+│
+└── build.gradle.kts                       # Сборка Gradle
 ```
 
 ---
 
-## Заключение
+## Конфигурация (`application.yaml`)
 
-В результате рефакторинга были достигнуты следующие улучшения:
+```yaml
+server:
+  port: 8081
 
-1. **Упрощение использования** - фасад скрывает сложность взаимодействия между сервисами
-2. **Улучшение читаемости** - DTO четко определяют формат запросов и ответов
-3. **Добавление сквозной функциональности** - аспект логирования работает без изменения бизнес-логики
-4. **Повышение тестируемости** - новые компоненты покрыты тестами
-5. **Следование принципам SOLID** - каждый класс имеет четкую ответственность
+spring:
+  application:
+    name: mission-scheduler
+
+app:
+  space-center-service:
+    url: "http://localhost:8080/api"
+    missions:
+      - targetType: CONSTELLATION
+        constellationName: "Орбита-1"
+        cron: "0 */1 * * * *"           # каждую минуту
+
+      - targetType: CONSTELLATION
+        constellationName: "Орбита-2"
+        cron: "0 */2 * * * *"           # каждые 2 минуты
+
+      - targetType: SINGLE_SATELLITE
+        constellationName: "Орбита-1"
+        satelliteName: "Связь-1"
+        cron: "0 */3 * * * *"           # каждые 3 минуты
+
+logging:
+  level:
+    ru.bmstu.scheduler: INFO
+```
+
+### Поля конфигурации миссии
+
+| Поле | Тип | Обязательно | Описание |
+|------|-----|-------------|----------|
+| `targetType` | String | ✅ | `CONSTELLATION` или `SINGLE_SATELLITE` |
+| `constellationName` | String | ✅ | Название группировки |
+| `satelliteName` | String | ❌ | Имя спутника (обязательно для `SINGLE_SATELLITE`) |
+| `cron` | String | ✅ | Cron-выражение (6 полей) |
+
+---
+
+## API Эндпоинты
+
+### 1. Просмотр миссий
+
+#### `GET /api/scheduler/missions` — Список всех миссий
+
+**Response (200 OK):**
+```json
+[
+  {
+    "targetType": "CONSTELLATION",
+    "constellationName": "Орбита-1",
+    "satelliteName": null,
+    "cron": "0 */1 * * * *"
+  },
+  {
+    "targetType": "CONSTELLATION",
+    "constellationName": "Орбита-2",
+    "satelliteName": null,
+    "cron": "0 */2 * * * *"
+  },
+  {
+    "targetType": "SINGLE_SATELLITE",
+    "constellationName": "Орбита-1",
+    "satelliteName": "Связь-1",
+    "cron": "0 */3 * * * *"
+  }
+]
+```
+
+**cURL:**
+```bash
+curl http://localhost:8081/api/scheduler/missions
+```
+
+---
+
+#### `GET /api/scheduler/missions/{index}` — Миссия по индексу
+
+**Path Parameters:**
+- `index` — индекс миссии в списке (начиная с 0)
+
+**Response (200 OK):**
+```json
+{
+  "targetType": "CONSTELLATION",
+  "constellationName": "Орбита-1",
+  "satelliteName": null,
+  "cron": "0 */1 * * * *"
+}
+```
+
+**Response (404 Not Found):** при неверном индексе
+
+**cURL:**
+```bash
+curl http://localhost:8081/api/scheduler/missions/0
+```
+
+---
+
+### 2. Ручной запуск миссий
+
+#### `POST /api/scheduler/missions/constellation/{constellationName}/run` — Запуск для группировки
+
+**Path Parameters:**
+- `constellationName` — название группировки
+
+**Query Parameters:**
+- `activateBeforeMission` (optional, default: `true`) — активировать ли спутники
+
+**Response (200 OK):**
+```json
+{
+  "status": "success",
+  "message": "Миссия для группировки Орбита-1 успешно выполнена"
+}
+```
+
+**Response (500 Internal Server Error):**
+```json
+{
+  "status": "error",
+  "message": "Ошибка при выполнении миссии для группировки Орбита-1"
+}
+```
+
+**cURL:**
+```bash
+# С активацией спутников (по умолчанию)
+curl -X POST "http://localhost:8081/api/scheduler/missions/constellation/Орбита-1/run"
+
+# Без активации спутников
+curl -X POST "http://localhost:8081/api/scheduler/missions/constellation/Орбита-1/run?activateBeforeMission=false"
+```
+
+---
+
+#### `POST /api/scheduler/missions/satellite/{constellationName}/{satelliteName}/run` — Запуск для спутника
+
+**Path Parameters:**
+- `constellationName` — название группировки
+- `satelliteName` — имя спутника
+
+**Query Parameters:**
+- `activateBeforeMission` (optional, default: `true`)
+
+**Response (200 OK):**
+```json
+{
+  "status": "success",
+  "message": "Миссия для спутника Связь-1 успешно выполнена"
+}
+```
+
+**Response (500 Internal Server Error):**
+```json
+{
+  "status": "error",
+  "message": "Ошибка при выполнении миссии для спутника Связь-1"
+}
+```
+
+**cURL:**
+```bash
+curl -X POST "http://localhost:8081/api/scheduler/missions/satellite/Орбита-1/Связь-1/run"
+```
+
+---
+
+### 3. Статистика и мониторинг
+
+#### `GET /api/scheduler/stats` — Статистика планировщика
+
+**Response (200 OK):**
+```json
+{
+  "totalMissionsConfigured": 3,
+  "schedulerRunning": true,
+  "missionsByType": {
+    "CONSTELLATION": 2,
+    "SINGLE_SATELLITE": 1
+  }
+}
+```
+
+| Поле | Описание |
+|------|----------|
+| `totalMissionsConfigured` | Количество миссий в конфигурации |
+| `schedulerRunning` | Статус планировщика (всегда true) |
+| `missionsByType` | Распределение миссий по типам |
+
+**cURL:**
+```bash
+curl http://localhost:8081/api/scheduler/stats
+```
+
+---
+
+#### `GET /api/scheduler/health` — Health check
+
+Проверяет доступность основного сервиса (Space Operation Center).
+
+**Response (200 OK) — сервис доступен:**
+```json
+{
+  "status": "UP",
+  "service": "mission-scheduler",
+  "mainServiceUrl": "http://localhost:8080/api"
+}
+```
+
+**Response (503 Service Unavailable) — сервис недоступен:**
+```json
+{
+  "status": "DOWN",
+  "service": "mission-scheduler",
+  "mainServiceUrl": "http://localhost:8080/api"
+}
+```
+
+**cURL:**
+```bash
+curl http://localhost:8081/api/scheduler/health
+```
+
+---
+
+## Модели данных
+
+### SpaceCenterProperties (Record)
+```java
+@ConfigurationProperties(prefix = "app.space-center-service")
+public record SpaceCenterProperties(
+    String url,                          // http://localhost:8080/api
+    List<MissionConfig> missions         // Список миссий
+) {
+    public record MissionConfig(
+        String targetType,               // CONSTELLATION или SINGLE_SATELLITE
+        String constellationName,
+        String satelliteName,            // null для CONSTELLATION
+        String cron
+    ) {}
+}
+```
+
+### MissionRequest (в Server)
+```java
+public record MissionRequest(
+    List<String> constellationNames,
+    boolean activateBeforeMission,
+    boolean showStatusAfterMission      // всегда true в планировщике
+) {}
+```
+
+### SingleSatelliteMissionRequest
+```java
+public record SingleSatelliteMissionRequest(
+    String constellationName,
+    String satelliteName,
+    boolean activateBeforeMission
+) {}
+```
+
+---
+
+## Внутренняя архитектура
+
+### Планировщик задач
+
+```java
+@Configuration
+@EnableScheduling
+public class SchedulerConfig {
+    @Bean
+    public TaskScheduler taskScheduler() {
+        ThreadPoolTaskScheduler scheduler = new ThreadPoolTaskScheduler();
+        scheduler.setPoolSize(5);                    // 5 параллельных миссий
+        scheduler.setThreadNamePrefix("mission-scheduler-");
+        scheduler.setWaitForTasksToCompleteOnShutdown(true);
+        scheduler.setAwaitTerminationSeconds(60);
+        return scheduler;
+    }
+}
+```
+
+### Регистрация миссий
+
+```java
+@Service
+public class MissionSchedulerService {
+    private final Map<String, ScheduledFuture<?>> activeTasks = new ConcurrentHashMap<>();
+    
+    @PostConstruct
+    public void init() {
+        for (MissionConfig mission : properties.missions()) {
+            registerMission(mission);
+        }
+    }
+    
+    private void registerConstellationMission(MissionConfig mission) {
+        Runnable task = () -> {
+            log.info("Запуск миссии для группировки: {}", mission.constellationName());
+            client.executeConstellationMission(mission.constellationName(), true);
+        };
+        
+        ScheduledFuture<?> future = taskScheduler.schedule(
+            task, 
+            new CronTrigger(mission.cron())
+        );
+        activeTasks.put(key, future);
+    }
+}
+```
+
+### HTTP клиент
+
+```java
+@Component
+public class SpaceOperationClient {
+    private final RestClient restClient;
+    
+    public boolean executeConstellationMission(String constellationName, boolean activate) {
+        MissionRequest request = new MissionRequest(
+            List.of(constellationName),
+            activate,
+            true
+        );
+        
+        restClient.post()
+            .uri("/missions")
+            .body(request)
+            .retrieve()
+            .toBodilessEntity();
+        
+        return true;
+    }
+}
+```
+
+---
+
+## Логирование
+
+### Формат логов
+
+```
+2026-04-10T23:19:32.960+03:00  INFO 19160 --- [mission-scheduler] [           main] r.b.s.service.MissionSchedulerService    : 📅 Запланирована миссия для группировки 'Орбита-1' по расписанию: 0 */1 * * * *
+
+2026-04-10T23:20:00.123+03:00  INFO 19160 --- [mission-scheduler] [mission-scheduler-1] r.b.s.service.MissionSchedulerService    : 🕐 [23:20:00] Запуск запланированной миссии для группировки: Орбита-1
+
+2026-04-10T23:20:00.456+03:00  INFO 19160 --- [mission-scheduler] [mission-scheduler-1] r.b.s.client.SpaceOperationClient        : 📡 Отправка запроса на выполнение миссии для группировки: Орбита-1
+
+2026-04-10T23:20:00.789+03:00  INFO 19160 --- [mission-scheduler] [mission-scheduler-1] r.b.s.client.SpaceOperationClient        : ✅ Миссия для группировки Орбита-1 успешно выполнена
+```
+
+### При ошибке
+
+```
+2026-04-10T23:20:00.456+03:00 ERROR 19160 --- [mission-scheduler] [mission-scheduler-1] r.b.s.client.SpaceOperationClient        : ❌ Ошибка при выполнении миссии для группировки Орбита-1: Connection refused: localhost/127.0.0.1:8080
+```
+
+---
+
+## Сценарии работы
+
+### Сценарий 1: Автоматическое выполнение по расписанию
+
+```
+1. Приложение стартует
+   ↓
+2. Читает application.yaml (3 миссии)
+   ↓
+3. Регистрирует задачи в TaskScheduler
+   ↓
+4. Через 1 минуту → миссия для "Орбита-1"
+5. Через 2 минуты → миссия для "Орбита-2"
+6. Через 3 минуты → миссия для "Связь-1"
+   ↓
+7. (повторяется согласно cron)
+```
+
+### Сценарий 2: Ручной запуск через API
+
+```bash
+# Пользователь отправляет запрос
+curl -X POST "http://localhost:8081/api/scheduler/missions/constellation/Орбита-1/run"
+
+# Планировщик немедленно выполняет миссию
+# Логирует результат
+# Возвращает ответ клиенту
+```
+
+### Сценарий 3: Основной сервис недоступен
+
+```
+1. Планировщик пытается выполнить миссию
+   ↓
+2. RestClient получает ConnectionRefused
+   ↓
+3. Ошибка логируется (ERROR)
+   ↓
+4. Метод возвращает false
+   ↓
+5. Планировщик продолжает работу (не падает)
+   ↓
+6. Следующая миссия по расписанию выполнится
+```
+
+---
+
+## Тестирование
+
+### Пример теста для контроллера
+
+```java
+@SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT)
+@AutoConfigureMockMvc
+class SpaceOperationControllerTest {
+
+    @Autowired
+    private MockMvc mockMvc;
+
+    @MockBean
+    private MissionSchedulerService schedulerService;
+
+    @Test
+    void testGetMissions() throws Exception {
+        mockMvc.perform(get("/api/scheduler/missions"))
+                .andExpect(status().isOk());
+    }
+
+    @Test
+    void testRunConstellationMission() throws Exception {
+        when(schedulerService.runConstellationMissionNow(eq("Орбита-1"), eq(true)))
+            .thenReturn(true);
+
+        mockMvc.perform(post("/api/scheduler/missions/constellation/Орбита-1/run"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.status").value("success"));
+    }
+}
+```
+---
+
+## Зависимости (`build.gradle.kts`)
+
+```kotlin
+dependencies {
+    implementation("org.springframework.boot:spring-boot-starter")
+    implementation("org.springframework.boot:spring-boot-starter-web")
+    implementation("org.springframework.boot:spring-boot-starter-aop")
+    
+    // implementation("org.springdoc:springdoc-openapi-starter-webmvc-ui:2.6.0")
+
+    annotationProcessor("org.springframework.boot:spring-boot-configuration-processor")
+
+    compileOnly("org.projectlombok:lombok")
+    annotationProcessor("org.projectlombok:lombok")
+
+    testImplementation("org.springframework.boot:spring-boot-starter-test")
+    testImplementation("org.junit.jupiter:junit-jupiter")
+    testImplementation("org.mockito:mockito-junit-jupiter")
+}
+```
